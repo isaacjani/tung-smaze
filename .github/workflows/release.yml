@@ -135,7 +135,15 @@ jobs:
             --desktop-file AppDir/usr/share/applications/tungsmaze.desktop \
             --icon-file AppDir/usr/share/icons/hicolor/256x256/apps/tungsmaze.png \
             --output appimage
-          mv ./*.AppImage TungsMaze-Linux-x86_64.AppImage
+          # Do not use ./*.AppImage here: that glob also matches the
+          # linuxdeploy helper AppImage downloaded above.
+          mapfile -t appimages < <(find . -maxdepth 1 -type f -name '*.AppImage' ! -name 'linuxdeploy-x86_64.AppImage' -print)
+          if [ "${#appimages[@]}" -ne 1 ]; then
+            echo "Expected exactly one generated game AppImage; found ${#appimages[@]}:" >&2
+            printf '%s\n' "${appimages[@]}" >&2
+            exit 1
+          fi
+          mv "${appimages[0]}" TungsMaze-Linux-x86_64.AppImage
 
       - uses: actions/upload-artifact@v4
         with:
