@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Tung's Maze
+Comment=Escape the maze before Tung catches you
+Exec=TungsMaze
+Icon=tungsmaze
+Categories=Game;ActionGame;
+Terminal=false

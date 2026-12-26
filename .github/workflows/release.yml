@@ -1,0 +1,159 @@
+name: Build cross-platform releases
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Verify bundled game assets
+        shell: pwsh
+        run: |
+          foreach ($asset in @("assets/Tung.obj", "assets/ambience.mp3", "assets/jumpscare.mp3")) {
+            if (!(Test-Path $asset)) { throw "Missing required release asset: $asset" }
+          }
+
+      - name: Install SDL dependencies with MP3 support
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install `
+            sdl2:x64-windows `
+            sdl2-ttf:x64-windows `
+            "sdl2-mixer[mpg123]:x64-windows"
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows
+
+      - name: Build and stage
+        shell: pwsh
+        run: |
+          cmake --build build --config Release
+          cmake --install build --config Release --prefix staging
+          Compress-Archive -Path staging\* -DestinationPath TungsMaze-Windows-x64.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TungsMaze-Windows-x64
+          path: TungsMaze-Windows-x64.zip
+
+  macos:
+    name: macOS ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Verify bundled game assets
+        run: |
+          test -f assets/Tung.obj
+          test -f assets/ambience.mp3
+          test -f assets/jumpscare.mp3
+
+      - name: Install dependencies
+        run: brew install cmake sdl2 sdl2_ttf sdl2_mixer mpg123 dylibbundler
+
+      - name: Configure, build, and stage app bundle
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release
+          cmake --install build --prefix staging
+          dylibbundler -od -b \
+            -x "staging/TungsMaze.app/Contents/MacOS/TungsMaze" \
+            -d "staging/TungsMaze.app/Contents/libs" \
+            -p "@executable_path/../libs/"
+          ditto -c -k --sequesterRsrc --keepParent \
+            "staging/TungsMaze.app" "TungsMaze-macOS-${{ matrix.arch }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TungsMaze-macOS-${{ matrix.arch }}
+          path: TungsMaze-macOS-${{ matrix.arch }}.zip
+
+  linux:
+    name: Linux x86_64 AppImage
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Verify bundled game assets
+        run: |
+          test -f assets/Tung.obj
+          test -f assets/ambience.mp3
+          test -f assets/jumpscare.mp3
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config \
+            libsdl2-dev libsdl2-ttf-dev libsdl2-mixer-dev libmpg123-dev
+
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release
+
+      - name: Create AppImage
+        run: |
+          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
+          cp build/TungsMaze AppDir/usr/bin/TungsMaze
+          cp -R assets AppDir/usr/bin/assets
+          cp packaging/tungsmaze.desktop AppDir/usr/share/applications/tungsmaze.desktop
+          cp assets/tungsmaze.png AppDir/usr/share/icons/hicolor/256x256/apps/tungsmaze.png
+          chmod +x AppDir/usr/bin/TungsMaze
+          curl -L --fail -o linuxdeploy-x86_64.AppImage \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          chmod +x linuxdeploy-x86_64.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 ./linuxdeploy-x86_64.AppImage \
+            --appdir AppDir \
+            --executable AppDir/usr/bin/TungsMaze \
+            --desktop-file AppDir/usr/share/applications/tungsmaze.desktop \
+            --icon-file AppDir/usr/share/icons/hicolor/256x256/apps/tungsmaze.png \
+            --output appimage
+          mv ./*.AppImage TungsMaze-Linux-x86_64.AppImage
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TungsMaze-Linux-x86_64
+          path: TungsMaze-Linux-x86_64.AppImage
+
+  release:
+    name: Publish GitHub Release
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: TungsMaze-*
+          path: release-assets
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*
